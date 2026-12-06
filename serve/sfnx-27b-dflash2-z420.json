@@ -1,0 +1,48 @@
+{
+ "exe": "bin/sfnx",
+ "args": [
+  "--native",
+  "/mnt/storage_8tb_linux/models/gguf/Qwen3.8-27B-Q8_0/Qwen3.8-27B-Q8_0.gguf",
+  "--dflash2",
+  "/mnt/storage_8tb_linux/models/gguf/Qwen3.8-27B-Q8_0/dflash2/Qwen3.8-27B-DFlash2-Q8_0.gguf",
+  "--max-context",
+  "65536",
+  "--spec",
+  "7",
+  "--lookup",
+  "0",
+  "--conversation-cache-mib",
+  "16384",
+  "--batch",
+  "1"
+ ],
+ "cwd": ".",
+ "env": {
+  "FNX_KV_RESERVE_MIB": "2816",
+  "FNX_SKIP_BAR1_CHECK": "1",
+  "FNX_MLOCK_SOFT": "1",
+  "FNX_LMHEAD_6P2": "0"
+ },
+ "tokenizer": "data/tokenizer",
+ "model_name": "qwen3.8-27b-q8_0-dflash2-z420",
+ "log": "serve/sfnx-27b-dflash2-z420.log",
+ "lib_dirs": [
+  "/mnt/samsung_storage/toolchains/cuda128/bin",
+  "/mnt/samsung_storage/toolchains/cuda128/lib",
+  "/mnt/samsung_storage/toolchains/cuda128/targets/x86_64-linux/lib"
+ ],
+ "port": 8098,
+ "gpu": [
+  0,
+  1
+ ],
+ "sampling": {
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "top_k": 20,
+  "presence_penalty": 1.0,
+  "penalty_last_n": 4096
+ },
+ "reasoning_effort": "medium",
+ "reasoning_close_retry": true
+}

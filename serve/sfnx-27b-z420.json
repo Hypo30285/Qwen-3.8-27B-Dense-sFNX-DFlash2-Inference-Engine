@@ -1,0 +1,56 @@
+{
+ "exe": "bin/sfnx-27b",
+ "args": [
+  "--native",
+  "/mnt/storage_8tb_linux/models/gguf/Qwen3.8-27B-Q8_0/Qwen3.8-27B-Q8_0.gguf",
+  "--mtp",
+  "nextn",
+  "--draft-vocab",
+  "data/draft_vocab_en.bin",
+  "--max-context",
+  "65536",
+  "--spec",
+  "4",
+  "--lookup",
+  "15",
+  "--conversation-cache-mib",
+  "16384",
+  "--batch",
+  "4",
+  "--vision"
+ ],
+ "cwd": ".",
+ "env": {
+  "FNX_KV_RESERVE_MIB": "2560",
+  "FNX_SKIP_BAR1_CHECK": "1",
+  "FNX_MLOCK_SOFT": "1"
+ },
+ "tokenizer": "data/tokenizer",
+ "model_name": "qwen3.8-27b-q8_0-sfnx-sm61",
+ "log": "serve/sfnx-27b-z420.log",
+ "lib_dirs": [
+  "/mnt/samsung_storage/toolchains/cuda128/bin",
+  "/mnt/samsung_storage/toolchains/cuda128/lib",
+  "/mnt/samsung_storage/toolchains/cuda128/targets/x86_64-linux/lib"
+ ],
+ "port": 8097,
+ "gpu": [
+  0,
+  1
+ ],
+ "sampling": {
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "presence_penalty": 1.0
+ },
+ "reasoning_close_retry": true,
+ "vision": {
+  "exe": "bin/sfnx-vision",
+  "cpu_exe": "bin/sfnx-vision",
+  "mmproj": "/mnt/storage_8tb_linux/models/gguf/Qwen3.8-27B-Q8_0/mmproj-F16.gguf",
+  "model": "/mnt/storage_8tb_linux/models/gguf/Qwen3.8-27B-Q8_0/Qwen3.8-27B-Q8_0.gguf",
+  "gpu": true,
+  "max_tokens": 1024,
+  "cuda_device": 0
+ }
+}
