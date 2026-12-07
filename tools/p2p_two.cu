@@ -1,7 +1,7 @@
 // Kernel P2P stores to two peers at once: card 0 writes B bytes into card 1 and B into card 2, (a) every thread
 // alternating between the destinations word by word, (b) the first half of the blocks to card 1 and the second to
 // card 2, (c) one destination after the other. Time until both readers saw every word.
-//   nvcc -O3 -arch=sm_70 -ccbin g++-14 -include algorithm -o bin/p2p_two tools/p2p_two.cu && bin/p2p_two
+//   nvcc -O3 -arch=sm_61 -include algorithm -o bin/p2p_two tools/p2p_two.cu && bin/p2p_two
 #include <cuda_runtime.h>
 
 #include <chrono>

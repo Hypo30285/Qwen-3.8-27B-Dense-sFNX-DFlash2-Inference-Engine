@@ -27,10 +27,11 @@ refused() {
 }
 arch=$(cat build/arch) ncard=$(cat build/ncard) model=$(cat build/model)
 mark=$(mktemp) || exit 1
-refused "ARCH: 75 (Turing)" ARCH=75
-refused "ARCH: one value, not '86 90'" "ARCH=86 90"
+refused "Pascal GP102 sm_61 only" ARCH=70
+refused "Pascal GP102 sm_61 only" ARCH=75
+refused "ARCH: one value, not '61 70'" "ARCH=61 70"
 refused "not '81'" ARCH=81
-refused "not 'sm_86'" ARCH=sm_86
+refused "not 'sm_61'" ARCH=sm_61
 refused "FNX_NCARD: one value, not '3 4'" "FNX_NCARD=3 4"
 refused "not '5'" FNX_NCARD=5
 refused "FNX_MODEL: fnx or 27b, not 'q4'" FNX_MODEL=q4

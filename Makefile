@@ -1,16 +1,15 @@
-# fnx build: CUDA 12.9, sm_70, gcc-14 (prod's V100s; ARCH=86 for RTX 3090s, other arches below)
+# fnx build: CUDA 12.8, Pascal GP102 (sm_61), Dual Quadro P6000 + Ivy Bridge (HP Z420)
 #   make            the engine and the picture encoder (bin/sfnx, bin/sfnx-vision; llama.cpp's libraries first if missing)
 #   make install    the systemd unit (serve/sfnx.service.in for this checkout and user, port 8080), enabled at boot;
-#                   CONFIG=path runs that config instead of serve/sfnx.json (it may live outside the checkout)
+#                   CONFIG=path runs that config instead of serve/sfnx-27b-dflash2-z420.json
 #   make test-bin   the test programs (bin/fnx_run, bin/batch_test, bin/cache_test, bin/sample_test, bin/gguf_test,
 #                   bin/topk_test, bin/sfnx_input_test, bin/batch_plan_test, bin/stage_test,
 #                   bin/pf_ring_plan_test, bin/rope_test, bin/card_check_test)
 #   make ref        llama.cpp's reference tools (ref/fnx_ref, ref/fnx_logref, ref/img_logref, ref/mmid_bench)
 #   make trace      the CUPTI kernel tracer for `tools/lab.sh trace` and the *_trace.sh scripts
 #   LLAMA=path      llama.cpp at a37cc46 somewhere other than ./llama.cpp
-#   ARCH=86         the cards' compute capability: 70 (V100, prod, the default), 86 (RTX 3090), or 80, 89, 90, 100, 120
-#                   (build, never run)
-#   CUDA=path       the CUDA toolkit, /usr/local/cuda by default: nvcc, CUPTI and llama.cpp's build all come from it
+#   ARCH=61         Pascal GP102 (sm_61) only; sm_70+ Volta Tensor Core code has been stripped from this repository
+#   CUDA=path       the CUDA toolkit, /mnt/samsung_storage/toolchains/cuda128 when present else /usr/local/cuda
 .DEFAULT_GOAL := build
 .PHONY: build install test-bin test_kq_avx1 ref trace
 # Pinned CUDA 12.8 toolchain on HP Z420 when present (override with NVCC=/CUDA=/HOSTCXX=); preserves upstream fallback
@@ -40,20 +39,14 @@ CUOBJDUMP ?= $(CUDA)/bin/cuobjdump
 NVCC ?= $(CUDA)/bin/nvcc
 CUDA_INC := $(if $(wildcard $(CUDA)/targets/x86_64-linux/include/cuda_runtime.h),$(CUDA)/targets/x86_64-linux/include,$(CUDA)/include)
 CUDA_LIB := $(if $(wildcard $(CUDA)/targets/x86_64-linux/lib/libcudart.so),$(CUDA)/targets/x86_64-linux/lib,$(CUDA)/lib64)
-# 70 is prod's. 86 has run on RTX 3090s at a tester's (CUDA 12.9 there: with 12.8 and driver 595 the engine hung in
-# cudaGraphInstantiate); its numbers are theirs (docs/verification.md). 80, 89, 90, 100 and 120 compile (every object,
-# nvcc 12.9) and have never run; what a card must be beyond its arch the engine checks when it starts
-# (docs/config.md, Other GPUs). 75 is refused here: the prompt path's recurrent kernel takes ~73 KB of shared memory a
-# block (GCH_REC_SMEM, src/gdn_prompt.cuh) and Turing gives 64.
+# Pascal GP102 (sm_61) only — Volta sm_70+ code has been removed from this repository.
 # build/arch holds the arch the objects in build/ were made for, as build/ncard holds the count, and build/cuda the nvcc
 # and its version
-ARCH ?= 70
-# stripped, as " 86" from the environment would split the flags and never match its stamp; then one word, as $(filter)
-# matches word by word and "86 90" would pass it
+ARCH ?= 61
+# stripped, as " 61" from the environment would split the flags and never match its stamp; then one word
 override ARCH := $(strip $(ARCH))
 $(if $(word 2,$(ARCH)),$(error ARCH: one value, not '$(ARCH)'))
-$(if $(filter 75,$(ARCH)),$(error ARCH: 75 (Turing) gives a block 64 KB of shared memory, and the prompt path's recurrent kernel takes ~73 KB))
-$(if $(filter 61 70 80 86 89 90 100 120,$(ARCH)),,$(error ARCH: 61 (Pascal GP102, Z420 sm61-port), 70 (V100), 86 (RTX 3090), or 80, 89, 90, 100, 120 (build, never run); not '$(ARCH)'))
+$(if $(filter 61,$(ARCH)),,$(error ARCH: 61 (Pascal GP102 sm_61 only); not '$(ARCH)'))
 ref: ref/fnx_ref ref/fnx_logref ref/img_logref ref/mmid_bench
 trace: tools/trace/libcupti_trace.so
 CUPTI := $(CUDA)/extras/CUPTI
@@ -67,7 +60,7 @@ MAKEFLAGS += --no-builtin-rules
 build: bin/sfnx bin/sfnx-vision
 test-bin: bin/fnx_run bin/batch_test bin/cache_test bin/sample_test bin/gguf_test bin/topk_test bin/sfnx_input_test bin/batch_plan_test \
           bin/stage_test bin/pf_ring_plan_test bin/rope_test bin/card_check_test bin/ple_test $(if $(filter 0,$(FNX_27B)),bin/test_kq_avx1,)
-CONFIG ?= serve/sfnx.json
+CONFIG ?= serve/sfnx-27b-dflash2-z420.json
 # The config is checked as the front end checks it before loading anything (front.check_config), so a config it would
 # refuse stops the install rather than a boot; what needs the model (the context against its trained length) the engine
 # refuses when it starts. Its path is made absolute but a link is kept a link (repointing it then
@@ -90,27 +83,22 @@ install: build
 LLAMA ?= $(CURDIR)/llama.cpp
 GG := $(LLAMA)/ggml
 NVFLAGS := -DFNX_DIR='"$(CURDIR)"' -O3 --use_fast_math -std=c++17 -arch=sm_$(ARCH) -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets -I$(GG)/src/ggml-cuda -I$(GG)/src -I$(GG)/include --expt-relaxed-constexpr
-# the cards every layer is split across (src/model.hpp): 3 (prod), or 2, 4, 6 or 8 (make FNX_NCARD=4 ...; the counts
-# the model's shapes divide by, src/card_split.hpp; above three untested on hardware). build/ncard holds the count the
-# objects in build/ were made for; a different count rewrites it, which rebuilds them all. It is written while make
-# reads this file, so any make in this checkout restamps it to its count, -n and `make ref` too
-FNX_NCARD ?= 3
+# the cards every layer is split across (src/model.hpp): 2 (Dual Quadro P6000 default), or 3, 4, 6, 8.
+FNX_NCARD ?= 2
 # stripped and one word, as ARCH is
 override FNX_NCARD := $(strip $(FNX_NCARD))
 $(if $(word 2,$(FNX_NCARD)),$(error FNX_NCARD: one value, not '$(FNX_NCARD)'))
 $(if $(filter 2 3 4 6 8,$(FNX_NCARD)),,$(error FNX_NCARD: 2, 3, 4, 6 or 8 (the 24 query heads and 48 value heads split evenly, a 32-value FF block on every card, at most 8 for CUDA's peers a card), not '$(FNX_NCARD)'))
 NVFLAGS += -DFNX_NCARD=$(FNX_NCARD) -DFNX_ARCH=$(ARCH)
-ifeq ($(ARCH),61)
 HOST_ISA ?= -march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma
 LLAMA_ISA ?= -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_BMI2=OFF
-endif
 # Strict Ivy Bridge host SIMD flags for CPU cold-expert AVX1+F16C kernels (zero AVX2/FMA/BMI2)
 KQ_AVX1_ISA := -O3 -march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma
 NVFLAGS += $(if $(HOST_ISA),-Xcompiler "$(HOST_ISA)")
-# the model (src/model.hpp): fnx (Flash-Next, prod) or 27b (Qwen3.8-27B: src/s27_*, bin/s27_run). build/model holds
+# the model (src/model.hpp): 27b (Qwen3.8-27B Dense, default) or fnx (MoE). build/model holds
 # it as build/ncard holds the count; the 27B is built for two, three or four cards (src/s27_attn.cuh: every card reads
 # as many KV heads), other counts refused
-FNX_MODEL ?= fnx
+FNX_MODEL ?= 27b
 override FNX_MODEL := $(strip $(FNX_MODEL))
 $(if $(filter fnx 27b,$(FNX_MODEL)),,$(error FNX_MODEL: fnx or 27b, not '$(FNX_MODEL)'))
 $(if $(and $(filter 27b,$(FNX_MODEL)),$(filter-out 2 3 4,$(FNX_NCARD))),$(error FNX_MODEL=27b: two, three or four cards (its K/V heads are placed for those), not FNX_NCARD=$(FNX_NCARD)))

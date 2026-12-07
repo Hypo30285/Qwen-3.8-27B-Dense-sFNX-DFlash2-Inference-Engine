@@ -88,11 +88,11 @@ void check_bar1(int dev, const std::string& bdf, const std::string& dir, const c
 // the Makefile passes the arch the kernels were compiled for (ARCH): a default here would let a card of another one
 // run them through the driver's PTX compiler unchecked
 #ifndef FNX_ARCH
-#error "FNX_ARCH is unset: build through the Makefile (make ARCH=70 or 86)"
+#error "FNX_ARCH is unset: build through the Makefile (make ARCH=61)"
 #endif
 // The cards are checked before anything is placed on them (src/card_check.hpp has the rules): a card that fails one
-// would otherwise take the whole load first and then fail far from the cause, an sm_70 build on 24 GB cards out of
-// memory, a short BAR1 as a ring that never completes. The IOMMU check comes before BAR1's, as it is the one that
+// would otherwise take the whole load first and then fail far from the cause, a mismatched arch build on 24 GB cards,
+// or a short BAR1 as a ring that never completes. The IOMMU check comes before BAR1's, as it is the one that
 // refuses a card with no sysfs directory: BAR1's would only say it cannot open the file
 void check_cards() {
     const bool skip_bar1 = env_flag("FNX_SKIP_BAR1_CHECK");

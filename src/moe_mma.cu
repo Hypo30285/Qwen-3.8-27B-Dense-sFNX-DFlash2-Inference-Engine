@@ -1,14 +1,11 @@
-// The prompt path's routed experts on the tensor cores (moe_mma.cuh), in an object of their own so a change to them
+// The prompt path's routed experts on Pascal sm_61 INT8 __dp4a (moe_mma.cuh), in an object of their own so a change
 // recompiles in seconds.
 #include "kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#if FNX_ARCH >= 70
-#include <mma.h>
-#endif
 
-#include "sm61_compat.cuh"   // Z420 sm61-port: Pascal shims (nanosleep, match_any, FNX_TC)
+#include "sm61_compat.cuh"   // Pascal GP102 (sm_61) device primitives
 
 #include <algorithm>
 #include <stdexcept>
@@ -31,13 +28,7 @@ __device__ __forceinline__ float silu_(float x) { return x / (1.0f + __expf(-x))
 
 template <int TYPE>
 void mma_launch(const MoeW& w, const BigJob* jobs, const int* njobs, int njobs_cap, const __half* x, float* out, cudaStream_t s) {
-#if FNX_ARCH < 70
     k_pf_moe_dp4a<TYPE><<<dim3((w.nrows + DP_BM - 1) / DP_BM, njobs_cap), DP_THREADS, 0, s>>>(w, jobs, njobs, x, w.ncols, out);
-#else
-    constexpr size_t sm = mm_smem<MM_BM>();
-    static_assert(sm <= 48 * 1024, "moe_mma: shared memory past the default limit");
-    k_moe_mma<TYPE, MM_BM><<<dim3((w.nrows + MM_BM - 1) / MM_BM, njobs_cap), MM_THREADS, sm, s>>>(w, jobs, njobs, x, w.ncols, out);
-#endif
 }
 
 void moe_mma(const DW& A, size_t sa, const BigJob* jobs, const int* njobs, int njobs_cap, const __half* x, float* out, void* st) {

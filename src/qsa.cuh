@@ -155,61 +155,10 @@ __global__ void __launch_bounds__(256) k_idx_score(const float* __restrict__ q, 
     scores[(size_t) t * max_pools + j] = s;
 }
 
-// the same for a prompt's rows on the tensor cores: a block takes 16 rows (their 4 heads: 64 rows of q, in f16 high and
-// low halves) against 64 blocks' keys (f16 already), f32 accumulation; each key is read once per 16 rows instead of once
-// per row. Columns past a row's visible blocks get scores too (the select reads only the visible ones)
-constexpr int QSC_ROWS = 16, QSC_KEYS = 64, QSC_LD = QSA_DIM + 8, QSC_SLD = 16 + 4;
+// Prompt QSA block scorer for Pascal sm_61 (FP32-FMA tiled, zero WMMA, ~17 KB SMEM).
+constexpr int QSC_ROWS = 16, QSC_KEYS = 64;
 __global__ void __launch_bounds__(256) k_idx_score_tc(const float* __restrict__ q, const __half* __restrict__ pooled, KvPages g,
                                                       float* __restrict__ scores, int max_pools, const int* pos0p, int T) {
-#if FNX_TC
-    using namespace nvcuda;
-    const int t0 = blockIdx.y * QSC_ROWS, j0 = blockIdx.x * QSC_KEYS, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const int tl = min(T, t0 + QSC_ROWS) - 1;   // the block's last row sees the most blocks
-    const int nv_max = (*pos0p + tl + 1) / QSA_POOL;
-    if (nv_max <= QSA_TOP || j0 >= nv_max) return;
-    __shared__ __align__(32) __half qh[QSC_ROWS * QSA_HEADS][QSC_LD];
-    __shared__ __align__(32) __half ql[QSC_ROWS * QSA_HEADS][QSC_LD];
-    __shared__ __align__(32) float st[8][16][QSC_SLD];
-    for (int e = tid; e < QSC_ROWS * QSA_HEADS * QSA_DIM; e += 256) {
-        const int r = e / QSA_DIM, d = e % QSA_DIM;
-        const float x = t0 + r / QSA_HEADS < T ? q[(size_t) t0 * QSA_HEADS * QSA_DIM + e] : 0.f;
-        const __half h = __float2half_rn(x);
-        qh[r][d] = h;
-        ql[r][d] = __float2half_rn(x - __half2float(h));
-    }
-    __syncthreads();
-    const float w = rsqrtf((float) QSA_DIM);
-    // 16 output tiles (4 of rows x 4 of keys); warp w takes row tile w / 2, key tiles 2 (w % 2) and 2 (w % 2) + 1
-    const int rt = warp / 2;
-    for (int kk = 0; kk < 2; ++kk) {
-        const int kt = (warp % 2) * 2 + kk, jt = j0 + kt * 16;
-        if (jt >= nv_max) break;
-        wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> fa;
-        wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> fb;
-        wmma::fragment<wmma::accumulator, 16, 16, 16, float> fs;
-        wmma::fill_fragment(fs, 0.f);
-#pragma unroll
-        for (int d0 = 0; d0 < QSA_DIM; d0 += 16) {
-            wmma::load_matrix_sync(fb, pooled + kvp_block(g, jt) + d0, QSA_DIM);   // 16 blocks never cross a page (48)
-            wmma::load_matrix_sync(fa, &qh[rt * 16][d0], QSC_LD);
-            wmma::mma_sync(fs, fa, fb, fs);
-            wmma::load_matrix_sync(fa, &ql[rt * 16][d0], QSC_LD);
-            wmma::mma_sync(fs, fa, fb, fs);
-        }
-        wmma::store_matrix_sync(&st[warp][0][0], fs, QSC_SLD, wmma::mem_row_major);
-        __syncwarp();
-        // the tile's 4 rows x 16 keys: the heads' relus summed in k_idx_score's order
-        for (int e = lane; e < 4 * 16; e += 32) {
-            const int r = e / 16, c = e % 16, t = t0 + rt * 4 + r, j = jt + c;
-            if (t >= T || j >= max_pools) continue;
-            float s = 0.f;
-#pragma unroll
-            for (int h = 0; h < QSA_HEADS; ++h) s += fmaxf(st[warp][r * QSA_HEADS + h][c], 0.f) * w;
-            scores[(size_t) t * max_pools + j] = s;
-        }
-        __syncwarp();
-    }
-#else
     // Pascal sm_61 FP32-FMA tiled QSA scorer (zero WMMA, zero FP16 arithmetic, ~17 KB SMEM):
     // 16 query rows (64 head vectors) x 64 pooled keys, tiled in DK=32 slices into bank-conflict-free SMEM;
     // each thread holds all QSA_HEADS=4 accumulators for 4 keys so ReLU + head sum stay in registers.
@@ -289,7 +238,6 @@ __global__ void __launch_bounds__(256) k_idx_score_tc(const float* __restrict__ 
             }
         }
     }
-#endif
 }
 
 // row t's attended positions on this card (block j owned by card kv_card(j)), as local indices kv_local_block(j) * 4 + p % 4, ascending,

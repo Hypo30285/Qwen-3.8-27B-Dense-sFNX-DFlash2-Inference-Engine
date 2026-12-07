@@ -1,7 +1,7 @@
 // P2P stores from a kernel, per directed pair of cards: the time for blocks of a kernel on card a to write B bytes
 // into card b's memory with 8-byte stores (as the ring's LL words) and then have one 8-byte flag seen by a kernel on
 // card b (the round trip of a hop). Peer access is enabled both ways.
-//   nvcc -O3 -arch=sm_70 -o bin/p2p_store tools/p2p_store.cu && bin/p2p_store
+//   nvcc -O3 -arch=sm_61 -o bin/p2p_store tools/p2p_store.cu && bin/p2p_store
 #include <cuda_runtime.h>
 
 #include <chrono>

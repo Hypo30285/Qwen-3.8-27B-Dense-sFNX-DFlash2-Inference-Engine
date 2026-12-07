@@ -185,7 +185,7 @@ namespace {
 void pf_gemm(Engine::Pf& p, const __half* W, int rows, int cols, const __half* X, int C, float* out, int ldo) {
     const float one = 1.0f, zero = 0.0f;
     ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, rows, C, cols, &one, W, CUDA_R_16F, cols, X, CUDA_R_16F, cols, &zero, out, CUDA_R_32F, ldo,
-                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP),
+                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
         "gemm");
 }
 
@@ -287,7 +287,7 @@ void pf_dense(Engine::Pf& p, const DW& w, const __half* X, int C, float* out) {
     static const bool use_dp4a = [] {
         const char* e = std::getenv("FNX_PF_DP4A");
         if (e && std::strcmp(e, "0") && std::strcmp(e, "1")) throw std::runtime_error(std::string("FNX_PF_DP4A: 0 or 1, not '") + e + "'");
-        return e ? !std::strcmp(e, "1") : (FNX_ARCH < 70);
+        return e ? !std::strcmp(e, "1") : true;
     }();
     if (use_dp4a && C > 0) {
         const int rows = w.n_out, cols = w.n_in, nb = cols / 32;
@@ -355,7 +355,7 @@ void Engine::prefill_alloc() {
             own([d, h] { cudaSetDevice(d); cublasDestroy(h); });
         }
         ckb(cublasSetStream(p->blas, b.st), "stream");
-        ckb(cublasSetMathMode(p->blas, CUBLAS_TENSOR_OP_MATH), "math mode");
+        ckb(cublasSetMathMode(p->blas, CUBLAS_DEFAULT_MATH), "math mode");
         size_t most = 0;
         auto see = [&](const DW& d) { most = std::max(most, (size_t) d.n_out * d.n_in); };
         for (const LayerW& L : w.L)
@@ -572,17 +572,17 @@ void Engine::prefill(const std::vector<int>& tokens, int after) {
                         k_pf_q16<<<grid_for((size_t) n * HD), 256, 0, b.st>>>(p.big, h, r0, n, p.q16);
                         if (scores16) {
                             ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, Pb, n, HD, &scale, p.kc, CUDA_R_16F, HD, p.q16, CUDA_R_16F, HD,
-                                             &zero, p.prob, CUDA_R_16F, Pb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP),
+                                             &zero, p.prob, CUDA_R_16F, Pb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
                                 "scores");
                             k_pf_softmax16<<<n, 256, 0, b.st>>>(p.prob, Pb, pos0 + r0);
                         } else {
                             ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, Pb, n, HD, &one, p.kc, CUDA_R_16F, HD, p.q16, CUDA_R_16F, HD, &zero,
-                                             p.score, CUDA_R_32F, Pb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP),
+                                             p.score, CUDA_R_32F, Pb, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
                                 "scores");
                             k_pf_softmax<<<n, 256, 0, b.st>>>(p.score, Pb, pos0 + r0, p.prob);
                         }
                         ckb(cublasGemmEx(p.blas, CUBLAS_OP_N, CUBLAS_OP_N, HD, n, Pb, &one, p.vc, CUDA_R_16F, HD, p.prob, CUDA_R_16F, Pb, &zero,
-                                         p.o, CUDA_R_32F, HD, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP),
+                                         p.o, CUDA_R_32F, HD, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
                             "values");
                         k_pf_gate<<<grid_for((size_t) n * HD), 256, 0, b.st>>>(p.o, p.big, h, r0, n, p.xh);
                     }

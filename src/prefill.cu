@@ -488,7 +488,7 @@ bool use_pf_dp4a() {
         const char* e = std::getenv("FNX_PF_DP4A");
         if (e && std::strcmp(e, "0") && std::strcmp(e, "1"))
             throw std::runtime_error(std::string("FNX_PF_DP4A: 0 or 1, not '") + e + "'");
-        return e ? !std::strcmp(e, "1") : (FNX_ARCH < 70);
+        return e ? !std::strcmp(e, "1") : true;
     }();
     return v;
 }
@@ -537,12 +537,12 @@ void pf_gemm(Engine::Pf& p, const __half* W, int rows, int cols, const __half* X
         const __half one = __float2half(1.0f), zero = __float2half(0.0f);
         __half* tmp = reinterpret_cast<__half*>(p.up32);   // up32 is free outside the hc read
         ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, rows, C, cols, &one, W, CUDA_R_16F, cols, X, CUDA_R_16F, cols, &zero, tmp,
-                         CUDA_R_16F, rows, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT_TENSOR_OP), "gemm f16");
+                         CUDA_R_16F, rows, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT), "gemm f16");
         k_f16_f32<<<grid_for((size_t) rows * C), 256, 0, s>>>(tmp, C, rows, out, ldo);
     } else {
         const float one = 1.0f, zero = 0.0f;
         ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, rows, C, cols, &one, W, CUDA_R_16F, cols, X, CUDA_R_16F, cols, &zero, out,
-                         CUDA_R_32F, ldo, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP), "gemm");
+                         CUDA_R_32F, ldo, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT), "gemm");
     }
 }
 // out = W . xh for a split-layout Q8_0 matrix (dp4a on sm_61 by default; dequantized to f16 for cuBLAS otherwise)
@@ -588,12 +588,12 @@ void pf_hc_read(Engine::Pf& p, float* R, const float* bo, const float* inj_prev,
             // pf_gemm's f16 path stages through up32: here up32 is the result, so stage through xh (free once lo is made)
             const __half one = __float2half(1.0f), zero = __float2half(0.0f);
             ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, D, C, LR, &one, p.wh, CUDA_R_16F, LR, p.lo16, CUDA_R_16F, LR, &zero, p.xh,
-                             CUDA_R_16F, D, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT_TENSOR_OP), "gemm f16 (hc up)");
+                             CUDA_R_16F, D, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT), "gemm f16 (hc up)");
             k_f16_f32<<<grid_for((size_t) D * C), 256, 0, s>>>(p.xh, C, D, p.up32, D);
         } else {
             const float one = 1.0f, zero = 0.0f;
             ckb(cublasGemmEx(p.blas, CUBLAS_OP_T, CUBLAS_OP_N, D, C, LR, &one, p.wh, CUDA_R_16F, LR, p.lo16, CUDA_R_16F, LR, &zero, p.up32,
-                             CUDA_R_32F, D, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP), "gemm (hc up)");
+                             CUDA_R_32F, D, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT), "gemm (hc up)");
         }
     }
     k_hcb_mixinj<<<C, HCM_THREADS, 0, s>>>(R, w_norm, p.rs, p.up32, mixed, p.xh, Q8S{}, nullptr);   // prep made the inject rows
@@ -735,7 +735,7 @@ void Engine::prefill_alloc() {
             own([p] { delete p; });
         }
         ckb(cublasSetStream(p->blas, b.st), "stream");
-        ckb(cublasSetMathMode(p->blas, CUBLAS_TENSOR_OP_MATH), "math mode");
+        ckb(cublasSetMathMode(p->blas, CUBLAS_DEFAULT_MATH), "math mode");
         p->f16acc = env_flag("FNX_PF_F16ACC");
         const int ffs = w.ff1 - w.ff0, rs_qkvz = w.conv_ch() + w.nv() * HS;
         // the borrowed block (the recurrent snapshots): the phase region, then whole-chunk scratch; the rest on its own

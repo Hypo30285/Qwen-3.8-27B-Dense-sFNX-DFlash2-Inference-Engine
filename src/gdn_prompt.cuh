@@ -163,12 +163,11 @@ __global__ void __launch_bounds__(GDN_PF_THREADS) k_gdn_pf_rec(const float* __re
 // k_gdn_ch_prep makes what does not depend on the state for every sub-chunk and head at once (T, P, G, the decays to the
 // end, b); k_gdn_ch_rec walks the sub-chunks in order per (value head, GCB columns), the state's columns in shared
 // memory. The sums come in another order than k_gdn_core's, row by row (fp32 either way).
-constexpr int GCH = 32, GCB = 32, GCH_THREADS = 256, GCH_REC_BLOCKS_PER_HEAD = HS / GCB;
+constexpr int GCH = 32, GCH_THREADS = 256;
 // the decays from sums of up to GCH logs: --use_fast_math makes expf __expf, whose error grows with the argument (2 +
 // 1.16 |x| ulp), so these go through double, which fast math leaves exact
 __device__ __forceinline__ float gch_exp(float x) { return (float) exp((double) x); }
 constexpr int GCH_PREP_FLOATS = 2 * GCH * GCH + 3 * GCH + 1;   // per sub-chunk and head: T, P, G, decay to end, b, G_last
-static_assert(GCH_THREADS == GCH * GCB / 8 * 2 && GCH_THREADS == HS / 4 * (GCB / 4), "k_gdn_ch_rec's thread tiles");
 
 __global__ void __launch_bounds__(GCH_THREADS) k_gdn_ch_prep(const float* __restrict__ xc, const float* __restrict__ ab,
                                                             const float* __restrict__ dt, const float* __restrict__ a,
@@ -244,163 +243,8 @@ __global__ void __launch_bounds__(GCH_THREADS) k_gdn_ch_prep(const float* __rest
     if (tid == 0) o[2 * GCH * GCH + 3 * GCH] = gch_exp(lgam[GCH - 1]);
 }
 
-constexpr size_t GCH_REC_SMEM = sizeof(float) * (2 * GCH * (HS + 1) + HS * GCB + 4 * GCH * GCB + GCH_PREP_FLOATS);
-// a thread's share of a sub-chunk's inputs, fetched into registers while the sub-chunk before computes
-constexpr int GCH_KQ_PER = GCH * HS / GCH_THREADS, GCH_V_PER = GCH * GCB / GCH_THREADS,
-              GCH_PRE_PER = (GCH_PREP_FLOATS + GCH_THREADS - 1) / GCH_THREADS;
-static_assert(GCH * HS % GCH_THREADS == 0 && GCH * GCB % GCH_THREADS == 0, "even shares");
 
-__global__ void __launch_bounds__(GCH_THREADS) k_gdn_ch_rec(const float* __restrict__ xc, const float* __restrict__ prep,
-                                                           float* __restrict__ S, float* __restrict__ y32, int nk, int nv,
-                                                           const int* __restrict__ vmap, int C) {
-    const int lv = blockIdx.x / GCH_REC_BLOCKS_PER_HEAD, c0 = (blockIdx.x % GCH_REC_BLOCKS_PER_HEAD) * GCB;
-    const int kh = vmap[lv] & 255, tid = threadIdx.x, ch = (2 * nk + nv) * HS;
-    extern __shared__ float gsm[];
-    float(*ks)[HS + 1] = reinterpret_cast<float(*)[HS + 1]>(gsm);
-    float(*qs)[HS + 1] = reinterpret_cast<float(*)[HS + 1]>(gsm + GCH * (HS + 1));
-    float* ss = gsm + 2 * GCH * (HS + 1);   // [HS][GCB]: the state's columns c0.. (rows: the key dimension)
-    float* vv = ss + HS * GCB;              // [GCH][GCB] each: v; R; Y; U
-    float* rr = vv + GCH * GCB;
-    float* yy = rr + GCH * GCB;
-    float* uu = yy + GCH * GCB;
-    float* pre = uu + GCH * GCB;            // the sub-chunk's T, P, G, decay to end, b, G_last
-    float* sst = S + (size_t) lv * HS * HS;
-    for (int e = tid; e < HS * GCB; e += GCH_THREADS) ss[e] = sst[(size_t) (e / GCB) * HS + c0 + e % GCB];
-    const float scale = rsqrtf((float) HS);
-    const int nsub = (C + GCH - 1) / GCH;
-    float kq[2][GCH_KQ_PER], vr[GCH_V_PER], pr[GCH_PRE_PER];
-    auto fetch = [&](int sc) {
-        const int t0 = sc * GCH, n = min(GCH, C - t0);
-#pragma unroll
-        for (int j = 0; j < GCH_KQ_PER; ++j) {
-            const int e = tid + j * GCH_THREADS, i = e / HS, r = e % HS;
-            const float* row = xc + (size_t) (t0 + i) * ch;
-            kq[0][j] = i < n ? row[kh * HS + r] : 0.f;
-            kq[1][j] = i < n ? row[nk * HS + kh * HS + r] : 0.f;
-        }
-#pragma unroll
-        for (int j = 0; j < GCH_V_PER; ++j) {
-            const int e = tid + j * GCH_THREADS, i = e / GCB, c = e % GCB;
-            vr[j] = i < n ? xc[(size_t) (t0 + i) * ch + 2 * nk * HS + lv * HS + c0 + c] : 0.f;
-        }
-        const float* pg = prep + ((size_t) sc * nv + lv) * GCH_PREP_FLOATS;
-#pragma unroll
-        for (int j = 0; j < GCH_PRE_PER; ++j) {
-            const int e = tid + j * GCH_THREADS;
-            pr[j] = e < GCH_PREP_FLOATS ? pg[e] : 0.f;
-        }
-    };
-    fetch(0);
-    for (int sc = 0; sc < nsub; ++sc) {
-        const int t0 = sc * GCH, n = min(GCH, C - t0);
-        __syncthreads();   // the last sub-chunk's reads are done
-#pragma unroll
-        for (int j = 0; j < GCH_KQ_PER; ++j) {
-            const int e = tid + j * GCH_THREADS;
-            qs[e / HS][e % HS] = kq[0][j];
-            ks[e / HS][e % HS] = kq[1][j];
-        }
-#pragma unroll
-        for (int j = 0; j < GCH_V_PER; ++j) vv[tid + j * GCH_THREADS] = vr[j];
-#pragma unroll
-        for (int j = 0; j < GCH_PRE_PER; ++j)
-            if (tid + j * GCH_THREADS < GCH_PREP_FLOATS) pre[tid + j * GCH_THREADS] = pr[j];
-        __syncthreads();
-        if (sc + 1 < nsub) fetch(sc + 1);   // in flight while this one computes
-        const float* T = pre;
-        const float* P = pre + GCH * GCH;
-        const float* G = pre + 2 * GCH * GCH;
-        const float* dec = G + GCH;
-        const float* B = dec + GCH;
-        const float glast = B[GCH];
-        // W = K S, Y = Q S: each thread 2 rows x 4 columns of both over half of the key dimension (half 1's partial
-        // sums through rr / yy, half 0 adds them); then R = b (v - G W)
-        {
-            const int half = tid >> 7, t7 = tid & 127, i0 = (t7 >> 3) * 2, cc = (t7 & 7) * 4;
-            float w[2][4] = {}, y[2][4] = {};
-#pragma unroll 4
-            for (int r = half * (HS / 2); r < (half + 1) * (HS / 2); ++r) {
-                const float4 s = *reinterpret_cast<const float4*>(ss + r * GCB + cc);
-                const float sv[4] = {s.x, s.y, s.z, s.w};
-#pragma unroll
-                for (int a = 0; a < 2; ++a) {
-                    const float k = ks[i0 + a][r], q = qs[i0 + a][r];
-#pragma unroll
-                    for (int b = 0; b < 4; ++b) w[a][b] = fmaf(k, sv[b], w[a][b]), y[a][b] = fmaf(q, sv[b], y[a][b]);
-                }
-            }
-            if (half) {
-#pragma unroll
-                for (int a = 0; a < 2; ++a)
-#pragma unroll
-                    for (int b = 0; b < 4; ++b) rr[(i0 + a) * GCB + cc + b] = w[a][b], yy[(i0 + a) * GCB + cc + b] = y[a][b];
-            }
-            __syncthreads();
-            if (!half) {
-#pragma unroll
-                for (int a = 0; a < 2; ++a)
-#pragma unroll
-                    for (int b = 0; b < 4; ++b) {
-                        const int e = (i0 + a) * GCB + cc + b;
-                        rr[e] = B[i0 + a] * (vv[e] - G[i0 + a] * (w[a][b] + rr[e]));
-                        yy[e] = y[a][b] + yy[e];
-                    }
-            }
-        }
-        __syncthreads();
-        // U = T R (T lower-triangular): each thread column tid % GCB, rows tid / GCB + 8 h
-        {
-            const int c = tid % GCB;
-#pragma unroll
-            for (int h = 0; h < GCH * GCB / GCH_THREADS; ++h) {
-                const int i = tid / GCB + h * (GCH_THREADS / GCB);
-                float u = 0.f;
-                for (int m = 0; m <= i; ++m) u = fmaf(T[i * GCH + m], rr[m * GCB + c], u);
-                uu[i * GCB + c] = u;
-            }
-        }
-        __syncthreads();
-        // o = scale (G Y + P U)
-        {
-            const int c = tid % GCB;
-#pragma unroll
-            for (int h = 0; h < GCH * GCB / GCH_THREADS; ++h) {
-                const int t = tid / GCB + h * (GCH_THREADS / GCB);
-                float o = G[t] * yy[t * GCB + c];
-                for (int i = 0; i <= t; ++i) o = fmaf(P[t * GCH + i], uu[i * GCB + c], o);
-                if (t < n) y32[(size_t) (t0 + t) * nv * HS + lv * HS + c0 + c] = o * scale;
-            }
-        }
-        // S = G_last S + K^T (decay U): each thread 4 rows x 4 columns of the state
-        {
-            const int r0 = (tid >> 3) * 4, cc = (tid & 7) * 4;
-            float s[4][4];
-#pragma unroll
-            for (int a = 0; a < 4; ++a) {
-                const float4 v = *reinterpret_cast<const float4*>(ss + (r0 + a) * GCB + cc);
-                s[a][0] = glast * v.x, s[a][1] = glast * v.y, s[a][2] = glast * v.z, s[a][3] = glast * v.w;
-            }
-#pragma unroll 4
-            for (int i = 0; i < GCH; ++i) {
-                const float4 u = *reinterpret_cast<const float4*>(uu + i * GCB + cc);
-                const float uv[4] = {u.x, u.y, u.z, u.w}, d = dec[i];
-#pragma unroll
-                for (int a = 0; a < 4; ++a) {
-                    const float kd = d * ks[i][r0 + a];
-#pragma unroll
-                    for (int b = 0; b < 4; ++b) s[a][b] = fmaf(kd, uv[b], s[a][b]);
-                }
-            }
-#pragma unroll
-            for (int a = 0; a < 4; ++a)
-                *reinterpret_cast<float4*>(ss + (r0 + a) * GCB + cc) = make_float4(s[a][0], s[a][1], s[a][2], s[a][3]);
-        }
-    }
-    __syncthreads();
-    for (int e = tid; e < HS * GCB; e += GCH_THREADS) sst[(size_t) (e / GCB) * HS + c0 + e % GCB] = ss[e];
-}
-
-// ---------------------------------------------------------------- k_gdn_ch_rec on 48 KB (Z420 sm61-port)
+// ---------------------------------------------------------------- k_gdn_ch_rec61 on 48 KB (Pascal sm_61)
 // The same sub-chunk recurrence for cards that give a block 48 KB of shared memory (Pascal sm_61): GCB61 = 16 state
 // columns a block (twice the blocks), 256 threads (a quarter of k_gdn_ch_rec's tile each, so its prefetch fits in
 // registers), T and P read through the read-only cache from the prep buffer
