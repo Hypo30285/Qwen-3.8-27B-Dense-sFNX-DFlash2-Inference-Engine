@@ -4,7 +4,7 @@
 - **Author / Maintainer:** Tom (HP Z420 Workstation Lab)
 - **Repository:** `Hypo30285/Qwen-3.8-27B-Dense-sFNX-DFlash2-Inference-Engine` (branch `dflash2-27b` / `main`)
 - **Upstream Credit:** Ported from [johnfink8/sfnx](https://github.com/johnfink8/sfnx) (base commit `9808733`) via [Hypo30285/Pascal-GP102-sFNX-Port](https://github.com/Hypo30285/Pascal-GP102-sFNX-Port). Full credit for the upstream tensor-parallel `sFNX` engine, PCIe BAR1 P2P store ring (`k_ring3`), CUDA-graphed Gated DeltaNet + GQA architecture, NextN MTP pipeline, and `front/` server belongs to **John Fink (`@johnfink8`)**.
-- **Models:** `Qwen3.8-27B-Q8_0.gguf` (`27.05 GiB`, `N=5120`, `NL=64`, `FFD=17408`, `V=248320`) + `Qwen3.8-27B-DFlash2-Q8_0.gguf` (`1.92 GiB` / `2,056,414,816` bytes, 81 tensors: `32 F32 + 49 Q8_0`)
+- **Models:** [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen/Qwen3.8-27B) (`Qwen3.8-27B-Q8_0.gguf`, `27.05 GiB`, `N=5120`, `NL=64`, `FFD=17408`, `V=248320`, via [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) + [`z-lab/Qwen3.8-27B-DFlash2`](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2) by **z-lab / Inco AI** (Apache-2.0, `Qwen3.8-27B-DFlash2-Q8_0.gguf`, `1.92 GiB` / `2,056,414,816` bytes, 81 tensors: `32 F32 + 49 Q8_0`)
 
 ---
 
@@ -68,7 +68,7 @@ Reconstructed directly from Git commits (`a46200c..db5c392`), DevVault engineeri
 
 ### Stage 4: Native `TP=2` DFlash 2 Block-Parallel Drafter (`46360a4`, `75.0 tok/s`, Dec 5)
 
-Ported `Qwen3.8-27B-DFlash2-Q8_0.gguf` (`81` tensors: `32 F32 + 49 Q8_0`, `0 BF16/F16/IQ*/Q3_K/Q5_K`) natively into `sfnx-27b` (`src/dflash2.hpp`, `src/dflash2_kernels.cuh`, `src/s27_dflash2.cu`, `src/s27_prefill.cu`, `src/s27_engine.cu`, `tools/sfnx.cpp`):
+Ported [`z-lab/Qwen3.8-27B-DFlash2`](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2) (**z-lab / Inco AI**, Apache-2.0; `Qwen3.8-27B-DFlash2-Q8_0.gguf`, `81` tensors: `32 F32 + 49 Q8_0`, `0 BF16/F16/IQ*/Q3_K/Q5_K`) natively into `sfnx-27b` (`src/dflash2.hpp`, `src/dflash2_kernels.cuh`, `src/s27_dflash2.cu`, `src/s27_prefill.cu`, `src/s27_engine.cu`, `tools/sfnx.cpp`):
 
 - **Target Feature Taps (`target_layers=[6, 20, 34, 48, 62]`):** Captures un-normed trunk residuals during prefill (`s27_prefill.cu`) and decode/verify (`s27_engine.cu`), running `dflash.fc` (`25600 -> 5120`) directly across the sharded 5-layer drafter (`~1,062 MiB/card`).
 - **Pascal DFlash 2 Kernels (`src/dflash2_kernels.cuh`):**
@@ -100,7 +100,7 @@ Despite `100%` SHA-256 greedy parity, initial `coding_eval_v1.py` runs scored `6
 
 ### Stage 7: Phase-Aware `<think>` Temperature, Dynamic Effort Routing & LiveCodeBench `v5_v6` (`4d3b276..db5c392`, Dec 6)
 
-1. **Lossless Phase-Aware `<think>` Temperature (`4d3b276`, `05b8e45`):** Implemented `Sampling.think_temperature` in `src/session.hpp`, `src/session.cpp`, `tools/sfnx.cpp`, and `front/server.py` (tracking `<think>=248068` and `</think>=248069` per token across DFlash 2 speculative verification and target emission with zero extra prefill and exact target-distribution sampling). Raising `<think>` exploration to `0.9` while keeping answer generation at `0.6` improved AIME 2024 `N=10` from **`8/10 (80.0%)` -> `9/10 (90.0%)`** and cut total wall time **`8.6%`**, so `serve/sfnx-27b-dflash2-z420.json` now defaults to `"think_temperature": 0.9` / `"temperature": 0.6`.
+1. **Lossless Phase-Aware `<think>` Temperature (`4d3b276`, `05b8e45`):** Inspired by **`@raspy135`** and **`@0xBakeer`** ([post](https://x.com/raspy135/status/2129449673832472901)), implemented `Sampling.think_temperature` in `src/session.hpp`, `src/session.cpp`, `tools/sfnx.cpp`, and `front/server.py` (tracking `<think>=248068` and `</think>=248069` per token across DFlash 2 speculative verification and target emission with zero extra prefill and exact target-distribution sampling). Raising `<think>` exploration to `0.9` while keeping answer generation at `0.6` improved AIME 2024 `N=10` from **`8/10 (80.0%)` -> `9/10 (90.0%)`** and cut total wall time **`8.6%`**, so `serve/sfnx-27b-dflash2-z420.json` now defaults to `"think_temperature": 0.9` / `"temperature": 0.6`.
 2. **Dynamic `reasoning_effort="auto"` & 24K Hard Budget (`ccad751`):** Added `classify_reasoning_effort` in `front/server.py` (OpenAI, Anthropic, and Responses routes) to route trivial queries to `"low"` (`4,096` think cap), standard requests to `"medium"` (`16,384` cap), and hard algorithmic/math/debugging prompts to `"high"` (`24,576` cap) without slowing short/routine turns (`4–95 s` @ `52–76 tok/s`).
 3. **Execution-Verified Self-Repair & Hard Coding Validation (`ccad751`, `db5c392`):** Added `bench/accuracy_harness.py` (`run_verified_code_loop`, up to 2 sandbox-guided repair retries) and `bench/livecodebench_eval.py`. Validated across `30` stratified post-cutoff LiveCodeBench `v5_v6` tasks (`10` Easy, `10` Medium, `10` Hard): **`28/30 (93.3%) pass@1`** and **`29/30 (96.7%)`** after Repair 2. Evaluated `run_majority_vote` (`maj@3` at `24K` budget) on `AIME24_63`, confirmed zero gain for `3×` latency, and removed majority voting (`db5c392`) so single-pass decode + execution-verified self-repair remains the clean optimum.
 
@@ -291,3 +291,13 @@ HF_HOME=/mnt/storage_8tb_linux/downloads/hf_cache \
   --base-url http://127.0.0.1:8098/v1 --limit 10 --temperature 0.6 --think-temperature 0.9 \
   --thinking-budget 12288 --max-tokens 20480 --out-json logs/dflash2_phase1/aime2024_n10_t09_06_phase_temp.json
 ```
+
+---
+
+## 7. Credits & Attribution
+
+- **Core `sFNX` Engine:** **John Fink (`@johnfink8`)** — [johnfink8/sfnx](https://github.com/johnfink8/sfnx) (MIT License); `front/` HTTP server ported from **Niko1221** — [Niko1221/Strata](https://github.com/Niko1221/Strata) (MIT License).
+- **DFlash 2 Speculative Drafter Architecture & Weights:** **z-lab / Inco AI** — [z-lab/Qwen3.8-27B-DFlash2](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2) (Apache License 2.0).
+- **Base Model & Target GGUF:** **Qwen Team, Alibaba Cloud** — [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) (Apache License 2.0) & **Unsloth** — [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF).
+- **Phase-Aware `<think>` Temperature (`T_think=0.9 -> T_ans=0.6`):** Inspired by **`@raspy135`** and **`@0xBakeer`** ([post](https://x.com/raspy135/status/2129449673832472901)).
+- **Benchmarks & Tooling:** **LiveCodeBench** (`livecodebench/code_generation_lite`, MIT License), **AIME 2024** (`AI-MO/aimo-validation-aime`), and **llama.cpp** ([ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), MIT License).

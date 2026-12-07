@@ -6,3 +6,11 @@ sFNX is MIT-licensed (LICENSE). It includes or derives from:
   model's GGUF; the model and its tokenizer are Apache License 2.0, Copyright the Qwen team, Alibaba Cloud.
 - ref/long64.bin, ref/long114.bin, ref/long164.bin: test prompts made of Strata's own source files (MIT, as above).
 - It builds against llama.cpp (https://github.com/ggml-org/llama.cpp, MIT) at a37cc46, which is not included.
+- Upstream sFNX engine: derived from johnfink8/sfnx (https://github.com/johnfink8/sfnx), MIT License, Copyright John Fink.
+- DFlash 2 speculative drafter (Qwen3.8-27B-DFlash2): z-lab / Inco AI (https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2),
+  Apache License 2.0.
+- Base model & Q8_0 GGUF: Qwen/Qwen3.8-27B (https://huggingface.co/Qwen/Qwen3.8-27B, Apache License 2.0, Copyright the Qwen team,
+  Alibaba Cloud) and unsloth/Qwen3.8-27B-GGUF (https://huggingface.co/unsloth/Qwen3.8-27B-GGUF).
+- Evaluation suites & sampling inspiration: LiveCodeBench (livecodebench/code_generation_lite, MIT License, Copyright
+  LiveCodeBench authors), AIME 2024 (AI-MO/aimo-validation-aime), and phase-aware <think> temperature scheduling
+  inspired by @raspy135 and @0xBakeer (https://x.com/raspy135/status/2129449673832472901).

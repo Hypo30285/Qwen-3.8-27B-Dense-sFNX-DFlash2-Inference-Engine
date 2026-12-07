@@ -103,6 +103,16 @@ Verified Build & Safety Gates:
 
 ---
 
+## Credits & Attribution
+
+- **Core `sFNX` Engine:** **John Fink (`@johnfink8`)** — [johnfink8/sfnx](https://github.com/johnfink8/sfnx) (MIT License); `front/` HTTP server ported from **Niko1221** — [Niko1221/Strata](https://github.com/Niko1221/Strata) (MIT License).
+- **DFlash 2 Speculative Drafter Architecture & Weights:** **z-lab / Inco AI** — [z-lab/Qwen3.8-27B-DFlash2](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2) (Apache License 2.0).
+- **Base Model & Target GGUF:** **Qwen Team, Alibaba Cloud** — [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) (Apache License 2.0) & **Unsloth** — [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF).
+- **Phase-Aware `<think>` Temperature (`T_think=0.9 -> T_ans=0.6`):** Inspired by **`@raspy135`** and **`@0xBakeer`** ([post](https://x.com/raspy135/status/2129449673832472901)).
+- **Benchmarks & Tooling:** **LiveCodeBench** (`livecodebench/code_generation_lite`, MIT License), **AIME 2024** (`AI-MO/aimo-validation-aime`), and **llama.cpp** ([ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), MIT License).
+
+---
+
 ## Documentation Index
 
 - **Complete 2-GPU Engineering Report (with all tables & charts):** [docs/QWEN_3_8_27B_DENSE_SFNX_DFLASH2_ENGINEERING_REPORT.md](docs/QWEN_3_8_27B_DENSE_SFNX_DFLASH2_ENGINEERING_REPORT.md)
