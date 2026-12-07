@@ -68,7 +68,7 @@ Reconstructed directly from Git commits (`a46200c..db5c392`), DevVault engineeri
 
 ### Stage 4: Native `TP=2` DFlash 2 Block-Parallel Drafter (`46360a4`, `75.0 tok/s`, Dec 5)
 
-Ported [Qwen3.8-27B-DFlash2-Q8_0.gguf](https://huggingface.co) (`81` tensors: `32 F32 + 49 Q8_0`, `0 BF16/F16/IQ*/Q3_K/Q5_K`) natively into `sfnx-27b` (`src/dflash2.hpp`, `src/dflash2_kernels.cuh`, `src/s27_dflash2.cu`, `src/s27_prefill.cu`, `src/s27_engine.cu`, `tools/sfnx.cpp`):
+Ported `Qwen3.8-27B-DFlash2-Q8_0.gguf` (`81` tensors: `32 F32 + 49 Q8_0`, `0 BF16/F16/IQ*/Q3_K/Q5_K`) natively into `sfnx-27b` (`src/dflash2.hpp`, `src/dflash2_kernels.cuh`, `src/s27_dflash2.cu`, `src/s27_prefill.cu`, `src/s27_engine.cu`, `tools/sfnx.cpp`):
 
 - **Target Feature Taps (`target_layers=[6, 20, 34, 48, 62]`):** Captures un-normed trunk residuals during prefill (`s27_prefill.cu`) and decode/verify (`s27_engine.cu`), running `dflash.fc` (`25600 -> 5120`) directly across the sharded 5-layer drafter (`~1,062 MiB/card`).
 - **Pascal DFlash 2 Kernels (`src/dflash2_kernels.cuh`):**
