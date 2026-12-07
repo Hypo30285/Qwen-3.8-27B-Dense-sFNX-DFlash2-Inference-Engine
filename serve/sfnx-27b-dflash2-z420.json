@@ -38,11 +38,13 @@
  ],
  "sampling": {
   "temperature": 0.6,
+  "think_temperature": 0.9,
   "top_p": 0.95,
   "top_k": 20,
   "presence_penalty": 1.0,
   "penalty_last_n": 4096
  },
- "reasoning_effort": "medium",
+ "reasoning_effort": "auto",
+ "reasoning_budget_tokens": 24576,
  "reasoning_close_retry": true
 }

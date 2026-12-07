@@ -411,6 +411,142 @@ def chart_04_vram_and_latency(gate4: dict, p1d: dict, df2_med: dict) -> None:
     plt.close(fig)
 
 
+def chart_05_aime_and_livecodebench(aime_a: dict, aime_b: dict, lcb: dict) -> None:
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.4, 6.2), gridspec_kw={"width_ratios": [1.0, 1.35]})
+    fig.suptitle(
+        "Stage 7 Accuracy Validation — Phase-Aware <think> Temp (AIME 2024) & LiveCodeBench v5_v6",
+        fontsize=14.2,
+        fontweight="bold",
+        color=NAVY,
+        y=1.01,
+    )
+
+    # Panel A: AIME 2024 N=10 Phase-Aware Temperature A/B
+    arm_labels = [
+        f"Arm A: Uniform T=0.6\n({aime_a['pass_count']}/{aime_a['limit']} PASS)",
+        f"Arm B: T_think=0.9 -> T_ans=0.6\n({aime_b['pass_count']}/{aime_b['limit']} PASS)",
+    ]
+    arm_pcts = [aime_a["pass_rate_pct"], aime_b["pass_rate_pct"]]
+    arm_walls = [aime_a["total_wall_s"], aime_b["total_wall_s"]]
+    arm_tgs = [aime_a["median_tg_tps"], aime_b["median_tg_tps"]]
+
+    xa = np.arange(len(arm_labels))
+    bars_a = ax1.bar(xa, arm_pcts, width=0.50, color=[BLUE, EMERALD], edgecolor=NAVY, lw=0.8, zorder=3)
+    ax1.set_xticks(xa)
+    ax1.set_xticklabels(arm_labels, fontsize=9.6, color=NAVY)
+    ax1.set_ylabel("AIME 2024 N=10 Pass Rate (%)", color=NAVY)
+    ax1.set_ylim(0, 118)
+    ax1.set_title("A. AIME 2024 (N=10): Phase-Aware Temp A/B", color=NAVY, pad=10)
+    ax1.grid(axis="x", visible=False)
+
+    for i, (bar, pct, wall_s, tg) in enumerate(zip(bars_a, arm_pcts, arm_walls, arm_tgs)):
+        ax1.text(
+            bar.get_x() + bar.get_width() / 2,
+            pct + 2.5,
+            f"{pct:.1f}%\n({wall_s:.0f}s | {tg:.1f} t/s)",
+            ha="center",
+            va="bottom",
+            fontsize=9.2,
+            fontweight="bold" if i == 1 else "normal",
+            color="#065f46" if i == 1 else NAVY,
+        )
+
+    ax1.annotate(
+        "+10.0 pp Accuracy & -8.6% Wall Time\nFlipped AIME24_61 (FAIL -> PASS)\n0 Regressions | EDAC CE = 0",
+        xy=(1.0, 90.0),
+        xytext=(0.12, 30.0),
+        fontsize=9.0,
+        fontweight="bold",
+        color="#065f46",
+        bbox=dict(boxstyle="round,pad=0.38", facecolor="#ecfdf5", edgecolor=EMERALD, lw=1.2),
+        arrowprops=dict(arrowstyle="->", color=EMERALD, lw=1.4, connectionstyle="arc3,rad=-0.18"),
+        zorder=5,
+    )
+
+    # Panel B: LiveCodeBench v5_v6 (N=30 Stratified)
+    bd = lcb["by_difficulty"]
+    tiers = [
+        ("Easy\n(10)", bd["easy"]["pass_at_1"], bd["easy"]["pass_after_repair_2"], bd["easy"]["total"]),
+        ("Medium\n(10)", bd["medium"]["pass_at_1"], bd["medium"]["pass_after_repair_2"], bd["medium"]["total"]),
+        ("Hard\n(10)", bd["hard"]["pass_at_1"], bd["hard"]["pass_after_repair_2"], bd["hard"]["total"]),
+        ("Overall\n(30)", lcb["pass_at_1_count"], lcb["pass_after_repair_2_count"], lcb["completed_count"]),
+    ]
+
+    xb = np.arange(len(tiers))
+    wb = 0.34
+    p1_vals = [100.0 * t[1] / t[3] for t in tiers]
+    r2_vals = [100.0 * t[2] / t[3] for t in tiers]
+
+    bars_p1 = ax2.bar(
+        xb - wb / 2,
+        p1_vals,
+        width=wb,
+        color=CYAN,
+        edgecolor=NAVY,
+        lw=0.7,
+        label=f"Pass@1 ({lcb['pass_at_1_count']}/{lcb['completed_count']} = {lcb['pass_at_1_pct']:.1f}%)",
+        zorder=3,
+    )
+    bars_r2 = ax2.bar(
+        xb + wb / 2,
+        r2_vals,
+        width=wb,
+        color=EMERALD,
+        edgecolor=NAVY,
+        lw=0.7,
+        label=f"+ Self-Repair r2 ({lcb['pass_after_repair_2_count']}/{lcb['completed_count']} = {lcb['pass_after_repair_2_pct']:.1f}%)",
+        zorder=3,
+    )
+
+    ax2.set_xticks(xb)
+    ax2.set_xticklabels([t[0] for t in tiers], fontsize=9.6, color=NAVY)
+    ax2.set_ylabel("Pass Rate (%)", color=NAVY)
+    ax2.set_ylim(0, 126)
+    ax2.set_title("B. LiveCodeBench v5_v6 (N=30 Stratified, Effort=auto, 24K Hard Cap)", color=NAVY, pad=10)
+    ax2.grid(axis="x", visible=False)
+    ax2.legend(loc="upper left", frameon=True, facecolor="#ffffff", edgecolor="#cbd5e1", fontsize=9.1)
+
+    for i, (b1, b2, t) in enumerate(zip(bars_p1, bars_r2, tiers)):
+        v1 = 100.0 * t[1] / t[3]
+        v2 = 100.0 * t[2] / t[3]
+        ax2.text(
+            b1.get_x() + b1.get_width() / 2,
+            v1 + 2.2,
+            f"{v1:.1f}%\n({t[1]}/{t[3]})",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            color=NAVY,
+        )
+        ax2.text(
+            b2.get_x() + b2.get_width() / 2,
+            v2 + 2.2,
+            f"{v2:.1f}%\n({t[2]}/{t[3]})",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+            color="#065f46",
+        )
+
+    ax2.annotate(
+        f"Rescued Hard abc389_g (43 tests) on r2\n"
+        f"Med tg: {lcb['median_first_tg_tps']:.1f} t/s | pp: {lcb['median_pp_tps']:.1f} t/s | EDAC CE: {lcb['edac_ce_delta']}",
+        xy=(2.17, 90.0),
+        xytext=(0.15, 22.0),
+        fontsize=8.8,
+        fontweight="bold",
+        color="#065f46",
+        bbox=dict(boxstyle="round,pad=0.38", facecolor="#ecfdf5", edgecolor=EMERALD, lw=1.2),
+        arrowprops=dict(arrowstyle="->", color=EMERALD, lw=1.4, connectionstyle="arc3,rad=0.20"),
+        zorder=5,
+    )
+
+    plt.tight_layout()
+    plt.savefig(OUT_DIR / "05_aime_and_livecodebench_results.png")
+    plt.close(fig)
+
+
 def main() -> None:
     gate4 = load_json("logs/dflash2_fast_gates/gate4_ccc_results.json")
     p1d = load_json("logs/dflash2_phase1/phase1d_ccc_200w_results.json")
@@ -418,11 +554,15 @@ def main() -> None:
     df2_p1d = load_json("logs/dflash2_phase1/coding_eval_v1_qwen38_27b_dflash2_200w_t06_pp05_tb3k.json")
     df2_xh = load_json("logs/dflash2_phase1/coding_eval_v1_qwen38_27b_dflash2_64k_pln4096.json")
     df2_med = load_json("logs/dflash2_phase1/coding_eval_v1_qwen38_27b_dflash2_64k_pln4096_medium.json")
+    aime_a = load_json("logs/dflash2_phase1/aime2024_n10_t06_baseline.json")
+    aime_b = load_json("logs/dflash2_phase1/aime2024_n10_t09_06_phase_temp.json")
+    lcb = load_json("logs/dflash2_phase1/lcb_v5v6_z420_le1234.json")
 
     chart_01_decode_journey(gate4, p1d)
     chart_02_accuracy_vs_speed(df2_t06, df2_p1d, df2_xh, df2_med)
     chart_03_per_problem(df2_xh, df2_med)
     chart_04_vram_and_latency(gate4, p1d, df2_med)
+    chart_05_aime_and_livecodebench(aime_a, aime_b, lcb)
 
     for p in sorted(OUT_DIR.glob("*.png")):
         print(f"generated {p.name}: {p.stat().st_size} bytes")

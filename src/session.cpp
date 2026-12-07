@@ -37,6 +37,7 @@ double Dist::prob(int id) const {
 }
 
 Dist make_dist(const std::vector<std::pair<float, int>>& cand, const Sampling& s) {
+    if (s.temperature <= 0.f) return Dist{{cand[0].second}, {1.0}};
     const int k = (s.top_k <= 0 || s.top_k > (int) cand.size()) ? (int) cand.size() : s.top_k;
     int keep = k;
     const double mx = cand[0].first;
@@ -106,13 +107,15 @@ Engine::Penalties::Row penalty_row(const std::vector<int>& seq, const Sampling& 
 }
 
 bool penalizes(const Sampling& s) {
-    return s.temperature > 0.f && s.pen_last_n > 0 && (s.pen_repeat != 1.f || s.pen_freq != 0.f || s.pen_present != 0.f);
+    return (s.temperature > 0.f || s.think_temperature > 0.f) && s.pen_last_n > 0 &&
+           (s.pen_repeat != 1.f || s.pen_freq != 0.f || s.pen_present != 0.f);
 }
 
 void check_sampling(const Sampling& s) {
     auto bad = [](const std::string& what) { throw std::runtime_error("sampling: " + what); };
     if (!std::isfinite(s.temperature) || s.temperature < 0.f) bad("temperature must be a finite number >= 0");
-    if (s.temperature == 0.f) return;   // greedy: the other values are not used
+    if (!std::isfinite(s.think_temperature)) bad("think_temperature must be finite");
+    if (s.temperature == 0.f && s.think_temperature <= 0.f) return;   // greedy everywhere: other values not used
     if (!(s.top_p > 0.f && s.top_p <= 1.f)) bad("top_p must be in (0, 1]");
     if (!(s.min_p >= 0.f && s.min_p <= 1.f)) bad("min_p must be in [0, 1]");
     if (s.top_k < 0) bad("top_k must be >= 0");
@@ -398,10 +401,26 @@ Finish Session::generate(int max_new, const Sampling& s, const std::function<voi
     if (prompt_.empty()) throw std::runtime_error("session: generate without a prompt read");
     e_.use_lane(lane_);
     if (max_new < 1) throw std::runtime_error("session: max_new must be at least 1");
-    const bool sample = s.temperature > 0.f;
+    const bool sample = s.temperature > 0.f || s.think_temperature > 0.f;
     int produced = 0;   // this call's tokens (st may carry an earlier call's)
     check_sampling(s);
     const bool penalize = penalizes(s);
+    // Track whether generation is currently inside <think>...</think> for phase-aware think_temperature.
+    bool in_think = false;
+    if (s.think_temperature >= 0.f) {
+        for (size_t i = prompt_.size(); i-- > 0;) {
+            if (prompt_[i] == s.think_end_id) break;
+            if (prompt_[i] == s.think_start_id) {
+                in_think = true;
+                break;
+            }
+        }
+    }
+    auto active_sampling = [&](bool th) {
+        Sampling r = s;
+        if (th && s.think_temperature >= 0.f) r.temperature = s.think_temperature;
+        return r;
+    };
     // When sampling, MTP drafts are drawn from the draft head's own distribution at s (FNX_DRAFT_SAMPLE=0: its argmax),
     // with s's penalties applied to its logits (FNX_DRAFT_PEN=0: without). Either way the output's distribution is the
     // model's: the verify accepts a draft with min(1, p / q) and otherwise draws from max(0, p - q)
@@ -453,7 +472,7 @@ Finish Session::generate(int max_new, const Sampling& s, const std::function<voi
         st.draft_ms += e_.last_draft_ms, st.draft_gpu_ms += e_.last_draft_gpu_ms, ++st.draft_calls;
         q = Dist{};
         if (samp_drafts) {
-            q = make_dist(e_.last_draft_cands, s);
+            q = make_dist(e_.last_draft_cands, active_sampling(in_think));
             d = draw(q, unif(rng));
         }
         return d;
@@ -493,14 +512,17 @@ Finish Session::generate(int max_new, const Sampling& s, const std::function<voi
                 }
             }
             const auto cand = e_.top_tokens(T, pen);
+            bool row_in_think = in_think;
             for (n = 0; n < T; ++n) {
-                Dist d = make_dist(cand[n], s);
+                Dist d = make_dist(cand[n], active_sampling(row_in_think));
                 if (n + 1 < T) {
                     const int dr = rows[n + 1];
                     const Dist& q = qs[(size_t) n];
                     const bool fixed = q.ids.empty();
                     if (unif(rng) * (fixed ? 1.0 : q.prob(dr)) < d.prob(dr)) {
                         o[n] = dr;
+                        if (dr == s.think_end_id) row_in_think = false;
+                        else if (dr == s.think_start_id) row_in_think = true;
                         continue;
                     }
                     const Dist p0 = d;
@@ -531,6 +553,8 @@ Finish Session::generate(int max_new, const Sampling& s, const std::function<voi
         bool done = false;
         for (int j = 0; j < n && !done; ++j) {
             emit(o[j]);
+            if (o[j] == s.think_end_id) in_think = false;
+            else if (o[j] == s.think_start_id) in_think = true;
             ++used;
             ++st.generated;
             ++produced;
@@ -573,10 +597,11 @@ Finish Session::generate(int max_new, const Sampling& s, const std::function<voi
                 drafts.clear(), qs.clear();
                 continue;
             }
-            const bool samp_df = sample && env_int("FNX_DRAFT_SAMPLE", 1) != 0;
+            const Sampling s_df = active_sampling(in_think);
+            const bool samp_df = s_df.temperature > 0.f && env_int("FNX_DRAFT_SAMPLE", 1) != 0;
             std::vector<std::vector<std::pair<int, double>>> q_probs;
             uint64_t df_rng = rng();
-            e_.dflash2_draft(e_.pos(), x, drafts, samp_df ? &q_probs : nullptr, samp_df ? s.temperature : 0.0f,
+            e_.dflash2_draft(e_.pos(), x, drafts, samp_df ? &q_probs : nullptr, samp_df ? s_df.temperature : 0.0f,
                              samp_df ? &df_rng : nullptr);
             if ((int) drafts.size() > K_) drafts.resize((size_t) K_);
             qs.assign(drafts.size(), Dist{});

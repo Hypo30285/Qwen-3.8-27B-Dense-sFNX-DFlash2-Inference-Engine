@@ -889,6 +889,9 @@ class StrataEngine:
         t = sampling.get("temperature")
         if isinstance(t, (int, float)) and float(t) > 0.0:
             keys += f" temperature={float(t)!r}"
+        tt = sampling.get("think_temperature")
+        if isinstance(tt, (int, float)) and not isinstance(tt, bool) and float(tt) >= 0.0:
+            keys += f" think_temperature={float(tt)!r}"
         tp = sampling.get("top_p")
         if isinstance(tp, (int, float)) and float(tp) < 1.0:
             keys += f" top_p={float(tp)!r}"
@@ -2353,6 +2356,41 @@ class StopMatcher:
         return held
 
 
+_HIGH_EFFORT_CUES = (
+    "### question:", "constraints", "10^5", "10^6", "10^9", "modulo",
+    "dynamic programming", "time complexity", "codeforces", "atcoder",
+    "leetcode", "aime", "prove", "proof", "theorem", "traceback",
+    "assertionerror", "segmentation fault", "wrong answer",
+    "time limit exceeded", "self-repair", "fix the bug", "algorithm",
+    "\\boxed", "starter code",
+)
+_CODE_MATH_MARKERS = ("```", "def ", "class ", "#include", "O(", "$$", "\\[")
+
+
+def classify_reasoning_effort(messages, default_budget: int = 24576) -> tuple[str, int]:
+    """Deterministic prompt-complexity router for `reasoning_effort="auto"` -> `(effort, budget)`."""
+    text = ""
+    for msg in reversed(messages or ()):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = "\n".join(
+                    b.get("text", "") for b in content
+                    if isinstance(b, dict) and isinstance(b.get("text"), str)
+                )
+            break
+    lower = text.lower()
+    has_marker = any(m in text for m in _CODE_MATH_MARKERS)
+    if any(c in lower for c in _HIGH_EFFORT_CUES) or (len(text) >= 900 and has_marker):
+        return "high", max(24576, default_budget or 24576)
+    if len(text) <= 140 and not has_marker and len(messages or ()) <= 2:
+        return "low", 4096
+    med_budget = min(16384, default_budget) if default_budget and default_budget > 0 else 16384
+    return "medium", med_budget
+
+
 class Service:
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
@@ -2537,22 +2575,43 @@ class Service:
         """The request with the shared thinking level and max tokens filled in where it has none of its own."""
         s = self.shared
         effort = self.effort_default()
-        if not s and not effort:
+        oc = req.get("output_config") if isinstance(req.get("output_config"), dict) else None
+        req_auto = (
+            (api == "openai" and req.get("reasoning_effort") == "auto")
+            or (api != "openai" and oc is not None and oc.get("effort") == "auto")
+        )
+        if not s and not effort and not req_auto:
             return req
         req = dict(req)
         if "max_tokens" in s and not req.get("max_tokens") and not req.get("max_completion_tokens"):
             req["max_tokens"] = s["max_tokens"]
-        if effort:
+        if effort or req_auto:
             if api == "openai":
                 ctk = req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else {}
-                if req.get("reasoning_effort") in (None, "") and not req.get("reasoning") and \
-                        "enable_thinking" not in ctk and "reasoning_effort" not in ctk:
-                    req["reasoning_effort"] = effort
-            elif not req.get("thinking") and not req.get("output_config"):
-                if effort == "none":
+                no_client = (
+                    req.get("reasoning_effort") in (None, "", "auto") and not req.get("reasoning") and
+                    "enable_thinking" not in ctk and "reasoning_effort" not in ctk
+                )
+                if no_client and (req_auto or effort):
+                    chosen = "auto" if req.get("reasoning_effort") == "auto" else effort
+                    if chosen == "auto":
+                        resolved, tier_budget = classify_reasoning_effort(req.get("messages") or [], self.reasoning_budget_tokens)
+                        req["reasoning_effort"] = resolved
+                        if req.get("reasoning_budget_tokens") is None and req.get("thinking_budget_tokens") is None:
+                            req["reasoning_budget_tokens"] = tier_budget
+                    else:
+                        req["reasoning_effort"] = chosen
+            elif (not req.get("thinking") and not req.get("output_config")) or req_auto:
+                chosen = "auto" if req_auto else effort
+                if chosen == "none":
                     req["thinking"] = {"type": "disabled"}
+                elif chosen == "auto":
+                    resolved, tier_budget = classify_reasoning_effort(req.get("messages") or [], self.reasoning_budget_tokens)
+                    req["output_config"] = {**(oc or {}), "effort": resolved}
+                    if req.get("reasoning_budget_tokens") is None and req.get("thinking_budget_tokens") is None:
+                        req["reasoning_budget_tokens"] = tier_budget
                 else:
-                    req["output_config"] = {"effort": effort}
+                    req["output_config"] = {"effort": chosen}
         return req
 
     def start_telemetry(self):
@@ -4461,7 +4520,30 @@ def make_handler(svc: Service):
             responses_api.check_request(req)
             messages = responses_api.input_messages(req)
             tools, names, skipped = responses_api.request_tools(req)
-            kw = responses_api.template_kwargs(req, {"reasoning_effort": svc.effort_default()})
+            default_effort = svc.effort_default()
+            r_obj = req.get("reasoning") if isinstance(req.get("reasoning"), dict) else {}
+            ctk = req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else {}
+            explicit_non_auto = (
+                (req.get("reasoning_effort") not in (None, "", "auto"))
+                or (r_obj.get("effort") not in (None, "", "auto"))
+                or "enable_thinking" in ctk
+                or "reasoning_effort" in ctk
+            )
+            if not explicit_non_auto and (
+                req.get("reasoning_effort") == "auto"
+                or r_obj.get("effort") == "auto"
+                or default_effort == "auto"
+            ):
+                resolved, tier_budget = classify_reasoning_effort(messages, svc.reasoning_budget_tokens)
+                req = dict(req)
+                if req.get("reasoning_effort") == "auto":
+                    req["reasoning_effort"] = resolved
+                if r_obj.get("effort") == "auto":
+                    req["reasoning"] = {**r_obj, "effort": resolved}
+                if req.get("reasoning_budget_tokens") is None and req.get("thinking_budget_tokens") is None:
+                    req["reasoning_budget_tokens"] = tier_budget
+                default_effort = resolved
+            kw = responses_api.template_kwargs(req, {"reasoning_effort": default_effort})
             try:
                 self._no_local_images(messages)              # as on the chat route: no file read for a foreign page
             except ValueError as e:
@@ -4787,8 +4869,8 @@ def clean_shared_defaults(d) -> dict:
         if number and not math.isfinite(value):
             raise ValueError(f"{key}: a finite number, not {value!r}")
         if key == "reasoning_effort":
-            if value not in ("none", "low", "medium", "high"):
-                raise ValueError("reasoning_effort: none, low, medium or high")
+            if value not in ("none", "low", "medium", "high", "auto"):
+                raise ValueError("reasoning_effort: none, low, medium, high or auto")
         elif key == "temperature":
             if not number or not 0 <= value <= 2:
                 raise ValueError("temperature: 0..2")
@@ -4951,6 +5033,10 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
             if not number or value < 0:
                 raise SystemExit(f"[sfnx] config sampling.temperature={value!r}: expected a number >= 0 (0 = greedy)")
             out[key] = float(value)
+        elif key == "think_temperature":
+            if not number or value < 0:
+                raise SystemExit(f"[sfnx] config sampling.think_temperature={value!r}: expected a number >= 0")
+            out[key] = float(value)
         elif key == "top_p":
             if not number or not 0 < value <= 1:
                 raise SystemExit(f"[sfnx] config sampling.top_p={value!r}: expected 0 < top_p <= 1")
@@ -4986,7 +5072,7 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
                 raise SystemExit(f"[sfnx] config sampling.seed={value!r}: expected an integer 0..{SEED_MAX}")
             out[key] = int(value)
         else:
-            raise SystemExit(f"[sfnx] config sampling.{key}: not a sampling setting (temperature, top_p, top_k, min_p, "
+            raise SystemExit(f"[sfnx] config sampling.{key}: not a sampling setting (temperature, think_temperature, top_p, top_k, min_p, "
                              "presence_penalty, repetition_penalty, frequency_penalty, penalty_last_n, seed)")
     return out
 
@@ -5009,7 +5095,7 @@ def check_request_sampling(req) -> None:
         rl = req.get("repeat_last_n")
         if req.get("penalty_last_n") is None and isinstance(rl, int) and not isinstance(rl, bool) and rl > 0:
             req["penalty_last_n"] = rl      # 0 and -1 (off / the whole context) keep the engine's default window
-    for key, integer in (("temperature", False), ("top_p", False), ("min_p", False), ("presence_penalty", False),
+    for key, integer in (("temperature", False), ("think_temperature", False), ("top_p", False), ("min_p", False), ("presence_penalty", False),
                          ("frequency_penalty", False), ("repetition_penalty", False), ("top_k", True),
                          ("penalty_last_n", True), ("seed", True)):
         value = (req or {}).get(key)

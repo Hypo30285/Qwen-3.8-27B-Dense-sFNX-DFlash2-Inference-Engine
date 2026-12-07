@@ -15,7 +15,10 @@
 namespace fnx {
 
 struct Sampling {
-    float temperature = 0.f;   // 0: greedy
+    float temperature = 0.f;          // 0: greedy
+    float think_temperature = -1.f;   // <0: off (use temperature); >=0: temperature while inside <think>
+    int think_start_id = 248068;      // Qwen3.8 <think>
+    int think_end_id = 248069;        // Qwen3.8 </think>
     float top_p = 1.f, min_p = 0.f;
     int top_k = 0;             // 0: no cut
     float pen_repeat = 1.f, pen_freq = 0.f, pen_present = 0.f;

@@ -260,6 +260,7 @@ GenReq parse_gen(const std::string& line, int vocab, int pad, bool batch, bool i
             continue;
         }
         if (k == "temperature") r.s.temperature = field_float(cmd, k, v);
+        else if (k == "think_temperature") r.s.think_temperature = field_float(cmd, k, v);
         else if (k == "top_p") r.s.top_p = field_float(cmd, k, v);
         else if (k == "top_k") r.s.top_k = field_int(cmd, k, v);
         else if (k == "min_p") r.s.min_p = field_float(cmd, k, v);

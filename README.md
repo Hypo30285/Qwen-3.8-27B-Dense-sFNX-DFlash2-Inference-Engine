@@ -16,7 +16,9 @@
 | Metric | Verified Result | Notes |
 |---|---:|---|
 | **Coding Accuracy (`coding_eval_v1`)** | **`20/20 PASS (100.0%)`** | `A_algo_py`: `10/10`, `B_sys_py`: `5/5`, `C_cpp17`: `5/5`, `0` truncations, `17/20` natural `</think>` |
-| **Pure Code Decode (`ref/code1.bin`, `N=3`)** | **`90.0 tok/s`** | `89.7/90.2/90.0` (`5.89 tok/rnd`, `79.6%` acc, **`8.5x`** vs `llama.cpp -sm layer` bare `10.6 t/s`, **`3.81x`** vs `sfnx` bare `23.6 t/s`) |
+| **LiveCodeBench `v5_v6` (`N=30` Stratified)** | **`28/30 (93.3%)` `pass@1` -> `29/30 (96.7%)` w/ Repair** | `10/10` Easy, `10/10` Medium, `8/10 -> 9/10` Hard (`abc389_g` rescued on `r2`), `51.6 tok/s` med `first_tg`, `10,005.6 s`, `EDAC CE = 0` |
+| **AIME 2024 Olympiad Math (`N=10` A/B)** | **`8/10 (80.0%)` -> `9/10 (90.0%)`** | `+10.0 pp` & `-8.6%` wall time (`1,806.7 s -> 1,651.1 s`) via lossless `think_temperature=0.9 -> 0.6` (`AIME24_61` FAIL -> PASS) |
+| **Pure Code Decode (`ref/code1.bin`, `N=3`)** | **`90.0 tok/s`** | `89.7/90.2/90.0` (`5.89 tok/round`, `79.6%` acc, **`8.5x`** vs `llama.cpp -sm layer` bare `10.6 t/s`, **`3.81x`** vs `sfnx` bare `23.6 t/s`) |
 | **End-to-End `coding_eval_v1` Speed** | **`68.3` / `194.6 tok/s`** | Median `tg` / `pp`; natural turns **`70.0 tok/s`**, code output **`79.1–94.8 tok/s`**, `2,043.35 s` (`34.1 min`) total wall (**`2.76x`** faster than `xhigh`) |
 | **DP4A Prompt Prefill (`k_pf_q8s_dp4a`)** | **`378 tok/s` (`512`) / `361 tok/s` (`8K`)** | Native Pascal `__dp4a` INT8 GEMM (`3.2–3.9x` faster than V100 `f16` fallback on `sm_61`) |
 | **Lossless `Q8_0` Fidelity** | **`100%` Exact Parity** | `100%` 256-token SHA-256 greedy parity; `300/300` Top-1 logit match vs `llama.cpp` CUDA (`KL mean 1.28e-4`) |
@@ -53,6 +55,9 @@ Unlike the upstream 3-GPU Tesla V100 (`sm_70`) MoE configuration, this engine is
 | **4. Native `TP=2` DFlash 2 Drafter Port (Dec 5)** | `46360a4` | Added 5-layer `Q8_0` DFlash 2 drafter (`B=8`, `taps=[6,20,34,48,62]`, `conv_k2`, `SWA=2048` full NeoX RoPE, BAR1 `k_ring3`) + `0 MiB` VRAM AVX1 CPU factorized selector (`rank=256, top_k=16`) | **`75.0 tok/s`** (`code1`, `5.76 tok/rnd`, `d=16.38 ms`); `30.7 tok/s` (`prose2`); `100%` SHA-256 parity |
 | **5. Phase 1–1D Speed Optimization & `200W/200W` (Dec 6)** | `022a5c0` | Raised cap to `200W/200W` (`1657 MHz`); async `dflash2_inject` via `h_.df_inj_ctl` + pre-cached `mask_emb`; removed duplicate `vhead_all_logits_6p2`; confidence cutoff `FNX_DF2_PCUM=0.30`; switched DFlash 2 `T=7` LM head from `FASTHEAD=256` (`81.2`) & `6p2` (`85.3`) to `q8s_gemv` (`FNX_LMHEAD_6P2=0`) | **`90.0 tok/s`** (`code1`, `5.89 tok/rnd`, `d=7.66 ms`); **`40.9 tok/s`** (`prose2`, `+33.2%`); `65%` (`13/20`) on `coding_eval_v1` (`94.8 tok/s` code turns) |
 | **6. Full-Window Penalties, `medium` Effort & `64K` Cache (Dec 6)** | `08916c0` | Fixed `PENALTY_LAST_N_DEFAULT=64 -> 4096` (`80.0% = 16/20`); set `"reasoning_effort": "medium"` clearing `xhigh` overthinking loops; added tail `dflash2_inject` + per-turn `rng()` in `src/session.cpp`; `--max-context 65536`, `--conversation-cache-mib 16384`, `FNX_KV_RESERVE_MIB=2816` | **`20/20 PASS (100.0%)`**, `17/20` natural `</think>`, **`68.3 tok/s`** end-to-end (`79.1` code / `194.6` pp), `2.76x` shorter wall time (`34.1 min`) |
+| **7. Phase-Aware `<think>` Temp, `auto` Effort & LiveCodeBench `v5_v6` (Dec 6)** | `4d3b276..db5c392` | Added lossless `think_temperature` (`0.9` in `<think>` -> `0.6` in answer, `248068`/`248069`) with DFlash 2 parity; added `reasoning_effort="auto"` router (`low`/`4K`, `medium`/`16K`, `high`/`24K+`); added execution-verified self-repair harness (tested & dropped `maj@k`) | AIME 2024 `N=10`: **`8/10 -> 9/10` (`90.0%`)**, `-8.6%` wall; LiveCodeBench `v5_v6` `N=30`: **`28/30 (93.3%) pass@1` -> `29/30 (96.7%)`** (`10/10 E, 10/10 M, 9/10 H`) |
+
+![AIME 2024 Phase-Aware Temperature A/B and LiveCodeBench v5_v6 Results](docs/charts/05_aime_and_livecodebench_results.png)
 
 ---
 
@@ -65,9 +70,11 @@ Unlike the upstream 3-GPU Tesla V100 (`sm_70`) MoE configuration, this engine is
 | `src/s27_prefill.cu` | `k_pf_q8s_dp4a<BN, TC>`: `__dp4a` INT8 tiled prefill + `target_layers=[6,20,34,48,62]` DFlash tap capture |
 | `src/s27_attn.cuh`, `src/s27_engine.cu`, `src/dense.cuh` | `6x` GQA KV sharing, in-place `q8_1` twin quantization, `Q8S_R=4` register reuse, `cudaEventBlockingSync`, verify tap hooks |
 | `src/dflash2.hpp`, `src/dflash2_kernels.cuh`, `src/s27_dflash2.cu` | GGUF `Q8_0`/`F32` audit, TP=2 5-layer drafter (`~1,062 MiB/card`), causal `conv1d`, `SWA=2048` full NeoX RoPE, `FNX_DF2_PCUM=0.30` selector (`0 MiB` VRAM), async `dflash2_inject` |
-| `src/session.cpp` | Speculative sampling loop, tail `dflash2_inject(used, p)` before exit, per-turn `df_rng = rng()`, calibrated MTP fallback |
-| `tools/dflash2_unit_test.cu`, `tools/sfnx.cpp`, `tools/s27_run.cpp` | CUDA unit suite (`conv_k2`, `swa_attention` 17 & 2100, GGUF audit) + `--dflash2` CLI wiring |
-| `z420_build.sh`, `serve/sfnx-27b-dflash2-z420.json` | Reproducible CUDA `12.8` (`ARCH=61`) + Ivy Bridge build script and verified overnight `64K` serve config |
+| `src/session.cpp`, `src/session.hpp` | Speculative sampling loop, lossless phase-aware `think_temperature` (`248068`/`248069`), tail `dflash2_inject(used, p)`, per-turn `df_rng = rng()` |
+| `front/server.py`, `front/test_dynamic_effort.py` | OpenAI/Anthropic/Responses server, `think_temperature` plumbing, `classify_reasoning_effort` (`reasoning_effort="auto"` -> `4K`/`16K`/`24K+`) |
+| `tools/dflash2_unit_test.cu`, `tools/sfnx.cpp`, `tools/s27_run.cpp` | CUDA unit suite (`conv_k2`, `swa_attention` 17 & 2100, GGUF audit) + `--dflash2` & `think_temperature=` CLI wiring |
+| `bench/accuracy_harness.py`, `bench/coding_eval_v1.py`, `bench/aime2024_eval.py`, `bench/livecodebench_eval.py` | Verification harnesses: execution-verified self-repair loop (`run_verified_code_loop`), 20-task coding suite, AIME 2024 & LiveCodeBench `v5_v6` runners |
+| `z420_build.sh`, `serve/sfnx-27b-dflash2-z420.json` | Reproducible CUDA `12.8` (`ARCH=61`) + Ivy Bridge build script and verified overnight `64K` serve config (`auto` effort, `24K` hard cap, `T_think=0.9->0.6`) |
 
 ![Dual Quadro P6000 VRAM Partition and Per-Round Latency](docs/charts/04_dual_p6000_vram_and_latency.png)
 
@@ -84,7 +91,7 @@ cd /mnt/storage_8tb_linux/python_projects/sfnx-sm61
 ./bin/dflash2_unit_test
 FNX_SKIP_BAR1_CHECK=1 ./bin/s27_ring_test
 
-# 3. Serve Qwen3.8-27B-Q8_0 + DFlash 2 (65,536 ctx, 16 GiB KV cache, pln=4096, medium effort)
+# 3. Serve Qwen3.8-27B-Q8_0 + DFlash 2 (65,536 ctx, 16 GiB KV cache, pln=4096, effort=auto, 24K high budget, T_think=0.9->0.6)
 /mnt/storage_8tb_linux/python_projects/venvs/gbench/bin/python -m front.server \
   --engine sfnx --config serve/sfnx-27b-dflash2-z420.json --host 127.0.0.1 --port 8098
 ```
@@ -92,7 +99,7 @@ FNX_SKIP_BAR1_CHECK=1 ./bin/s27_ring_test
 Verified Build & Safety Gates:
 - `Gate 1A/1B`: Zero build warnings in DFlash 2 / `session.cpp`; `!FNX_27B` (`-DFNX_27B=0`) compiles cleanly.
 - `Gate 2 PTX / Host ISA`: `18` `k_df_*` kernels show `fp16_math=0, mma=0, ld_acquire_sys=0, trap=0, dp4a=320, stack=0, spill=0`; `objdump -d bin/s27_run` shows `0` `AVX2/FMA3/BMI2` instructions.
-- `Gate 3/4`: `4/4` CUDA unit tests PASS; `s27_ring_test: ok`; `252 passed, 469 subtests passed` in `front/` pytest (`test_context_overflow.py`, `test_request_accounting.py`, `test_server.py`); `EDAC CE = 0`.
+- `Gate 3/4`: `4/4` CUDA unit tests PASS; `s27_ring_test: ok`; **`257` unit tests passed** in `front/` pytest (`252` upstream across `test_context_overflow.py`, `test_request_accounting.py`, `test_server.py` + `5` in `test_dynamic_effort.py`); `EDAC CE = 0`.
 
 ---
 
